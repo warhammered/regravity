@@ -9,6 +9,108 @@
   let isLaunchingMap = {};
   let isAuthenticating = false;
   let activeModal = null; // null | { type: 'inspect', data: ... } | { type: 'detect', data: ... }
+  let lastNoFallbackWarnFor = '';
+
+  const AUTO_SWITCH_KEY = 'pg_auto_switch_5pct';
+  const AUTO_SWITCH_LOCK_KEY = 'pg_last_auto_switch_at';
+  const AUTO_SWITCH_THRESHOLD = 5;
+
+  function isAutoSwitchEnabled() {
+    try {
+      const val = localStorage.getItem(AUTO_SWITCH_KEY);
+      return val === null ? true : val === 'true';
+    } catch (e) {
+      return true;
+    }
+  }
+
+  function setAutoSwitchEnabled(enabled) {
+    try {
+      localStorage.setItem(AUTO_SWITCH_KEY, enabled ? 'true' : 'false');
+    } catch (e) {}
+  }
+
+  function pickBestFallbackAccount(accounts, activeEmail) {
+    const candidates = (accounts || []).filter((a) => {
+      if (!a || a.email === activeEmail) return false;
+      if (a.status !== 'ready') return false;
+      const fivePct = a.limits?.five_hour?.percentage;
+      const weeklyPct = a.limits?.weekly?.percentage;
+      if (typeof fivePct !== 'number' || fivePct <= AUTO_SWITCH_THRESHOLD) return false;
+      if (typeof weeklyPct === 'number' && weeklyPct <= 0) return false;
+      return true;
+    });
+
+    if (!candidates.length) return null;
+
+    candidates.sort((a, b) => {
+      const a5 = a.limits?.five_hour?.percentage ?? 0;
+      const b5 = b.limits?.five_hour?.percentage ?? 0;
+      if (b5 !== a5) return b5 - a5;
+      const aW = a.limits?.weekly?.percentage ?? 0;
+      const bW = b.limits?.weekly?.percentage ?? 0;
+      if (bW !== aW) return bW - aW;
+      return (a.priority ?? 10) - (b.priority ?? 10);
+    });
+
+    return candidates[0];
+  }
+
+  async function maybeAutoSwitch(res) {
+    if (!isAutoSwitchEnabled() || isSwitching || isAuthenticating) return;
+    if (!window.paragravityNative || !window.paragravityNative.switchAccount) return;
+
+    const accounts = res?.accounts || [];
+    const activeAcc = accounts.find((a) => a.is_active);
+    if (!activeAcc || activeAcc.status !== 'ready') return;
+
+    const activeFivePct = activeAcc.limits?.five_hour?.percentage;
+    if (typeof activeFivePct !== 'number' || activeFivePct > AUTO_SWITCH_THRESHOLD) {
+      lastNoFallbackWarnFor = '';
+      return;
+    }
+
+    try {
+      const lastSwitch = parseInt(localStorage.getItem(AUTO_SWITCH_LOCK_KEY) || '0', 10);
+      if (Date.now() - lastSwitch < 25000) return;
+    } catch (e) {}
+
+    const target = pickBestFallbackAccount(accounts, activeAcc.email);
+    if (!target) {
+      if (lastNoFallbackWarnFor !== activeAcc.email) {
+        lastNoFallbackWarnFor = activeAcc.email;
+        console.warn(`[Regravity] 5-hour quota at ${activeFivePct}% for ${activeAcc.email}, but no eligible fallback account (>5%) is available.`);
+        showToast(`5-hour quota at ${activeFivePct}% — no other account above 5% available`);
+      }
+      return;
+    }
+
+    const targetFivePct = target.limits?.five_hour?.percentage ?? 100;
+    try {
+      localStorage.setItem(AUTO_SWITCH_LOCK_KEY, String(Date.now()));
+    } catch (e) {}
+
+    isSwitching = true;
+    const page = document.getElementById('agy-account-switcher-page');
+    if (page && isPageOpen()) renderAccountsUI(page);
+
+    showToast(`5-hour quota at ${activeFivePct}% — auto-switching to ${target.email} (${targetFivePct}%)...`);
+    try {
+      const swapRes = await window.paragravityNative.switchAccount(target.email);
+      if (swapRes && swapRes.success) {
+        setTimeout(() => window.location.reload(), 500);
+      } else {
+        console.error('[Regravity] Auto-switch failed:', swapRes?.error || 'Unknown error');
+        showToast('Auto-switch failed: ' + (swapRes?.error || 'Unknown error'));
+        isSwitching = false;
+        if (page && isPageOpen()) renderAccountsUI(page);
+      }
+    } catch (err) {
+      console.error('[Regravity] Auto-switch error:', err);
+      isSwitching = false;
+      if (page && isPageOpen()) renderAccountsUI(page);
+    }
+  }
 
   function isPageOpen() {
     const page = document.getElementById('agy-account-switcher-page');
@@ -228,6 +330,9 @@
             <span style="font-size: 10px; padding: 1px 7px; border-radius: 4px; background: #27272a; color: #a1a1aa; font-family: monospace;">${allAccounts.length} accounts</span>
           </div>
           <div class="pg-header-actions">
+            <button id="pg-btn-autoswitch" class="pg-btn pg-btn-sec" title="Automatically switch to another ready account (>5% 5-hour quota) when active account hits 5% or below" style="${isAutoSwitchEnabled() ? 'border-color: rgba(74, 222, 128, 0.35); color: #4ade80;' : 'color: #a1a1aa;'}">
+              <span>Auto-Switch ≤5%: ${isAutoSwitchEnabled() ? 'ON' : 'OFF'}</span>
+            </button>
             ${isAuthenticating ? `
               <button id="pg-btn-cancel-auth" class="pg-btn pg-btn-danger" title="Cancel ongoing Google OAuth sign-in" onclick="window.__pgCancelAddAccount()">
                 <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6 6 18M6 6l12 12"/></svg>
@@ -415,6 +520,16 @@
           nextInput.focus();
           nextInput.selectionStart = nextInput.selectionEnd = nextInput.value.length;
         }
+      };
+    }
+
+    const autoSwitchBtn = page.querySelector('#pg-btn-autoswitch');
+    if (autoSwitchBtn) {
+      autoSwitchBtn.onclick = () => {
+        const next = !isAutoSwitchEnabled();
+        setAutoSwitchEnabled(next);
+        showToast(`Auto-Switch ≤5% ${next ? 'enabled' : 'disabled'}`);
+        renderAccountsUI(page);
       };
     }
 
@@ -627,13 +742,16 @@
       const res = await window.paragravityNative.listAccounts(force);
       if (res && res.accounts) {
         accountsState = res;
-        const searchInput = document.querySelector('#pg-search-input');
-        const isSearching = searchInput && document.activeElement === searchInput;
-        if (!silent || !isSearching) {
-          renderAccountsUI(page);
-        } else {
-          tickCountdowns();
+        if (page) {
+          const searchInput = document.querySelector('#pg-search-input');
+          const isSearching = searchInput && document.activeElement === searchInput;
+          if (!silent || !isSearching) {
+            renderAccountsUI(page);
+          } else {
+            tickCountdowns();
+          }
         }
+        await maybeAutoSwitch(res);
       }
     } catch (err) {
       console.error('Failed to load accounts:', err);
@@ -933,13 +1051,21 @@
     setInterval(ensureButton, 1000);
     setInterval(tickCountdowns, 1000);
 
-    // 15-second background auto-polling for live quotas while tab is open
+    // 15-second background auto-polling for live quotas & auto-switch (runs even when tab is closed)
     setInterval(() => {
-      if (isPageOpen() && !isSwitching && !isAuthenticating && !activeModal) {
-        const page = document.getElementById('agy-account-switcher-page');
-        if (page) loadAccounts(page, false, true);
+      if (!isSwitching && !isAuthenticating && !activeModal) {
+        const page = isPageOpen() ? document.getElementById('agy-account-switcher-page') : null;
+        loadAccounts(page, false, true);
       }
     }, 15000);
+
+    // Initial startup check after 4s in case active account is already <= 5%
+    setTimeout(() => {
+      if (!isSwitching && !isAuthenticating && !activeModal) {
+        const page = isPageOpen() ? document.getElementById('agy-account-switcher-page') : null;
+        loadAccounts(page, false, true);
+      }
+    }, 4000);
 
     // Listen to cross-window conversation sync events from Electron
     if (window.paragravityNative && window.paragravityNative.onConversationsUpdated) {
