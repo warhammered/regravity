@@ -45,17 +45,16 @@ SILENT = False
 def print_banner():
     if not SILENT:
         print(f"""
-{C_CYAN}{C_BOLD}  ╭───────────────────────────────────────────────────────────────────────╮{C_RESET}
-{C_CYAN}{C_BOLD}  │{C_RESET}  {C_WHITE}{C_BOLD}██████╗ ███████╗ ██████╗ ██████╗  █████╗ ██╗   ██╗██╗████████╗██╗   ██╗{C_RESET}{C_CYAN}{C_BOLD}│{C_RESET}
-{C_CYAN}{C_BOLD}  │{C_RESET}  {C_CYAN}{C_BOLD}██╔══██╗██╔════╝██╔════╝ ██╔══██╗██╔══██╗██║   ██║██║╚══██╔══╝╚██╗ ██╔╝{C_RESET}{C_CYAN}{C_BOLD}│{C_RESET}
-{C_CYAN}{C_BOLD}  │{C_RESET}  {C_CYAN}{C_BOLD}██████╔╝█████╗  ██║  ███╗██████╔╝███████║██║   ██║██║   ██║    ╚████╔╝ {C_RESET}{C_CYAN}{C_BOLD}│{C_RESET}
-{C_CYAN}{C_BOLD}  │{C_RESET}  {C_BLUE}{C_BOLD}██╔══██╗██╔══╝  ██║   ██║██╔══██╗██╔══██║╚██╗ ██╔╝██║   ██║     ╚██╔╝  {C_RESET}{C_CYAN}{C_BOLD}│{C_RESET}
-{C_CYAN}{C_BOLD}  │{C_RESET}  {C_BLUE}{C_BOLD}██║  ██║███████╗╚██████╔╝██║  ██║██║  ██║ ╚████╔╝ ██║   ██║      ██║   {C_RESET}{C_CYAN}{C_BOLD}│{C_RESET}
-{C_CYAN}{C_BOLD}  │{C_RESET}  {C_DIM}╚═╝  ╚═╝╚══════╝ ╚═════╝ ╚═╝  ╚═╝╚═╝  ╚═╝  ╚═══╝  ╚═╝   ╚═╝      ╚═╝   {C_RESET}{C_CYAN}{C_BOLD}│{C_RESET}
-{C_CYAN}{C_BOLD}  ├───────────────────────────────────────────────────────────────────────┤{C_RESET}
-{C_CYAN}{C_BOLD}  │{C_RESET}  {C_WHITE}{C_BOLD}Regravity {VERSION}{C_RESET} {C_DIM}•{C_RESET} {C_CYAN}Native Multi-Account & Auto-Swap for Antigravity{C_RESET}  {C_CYAN}{C_BOLD}│{C_RESET}
-{C_CYAN}{C_BOLD}  │{C_RESET}  {C_MAGENTA}{C_BOLD}{GITHUB_TAG}{C_RESET} {C_DIM}• github.com/warhammered/regravity • Zero-Proxy OAuth{C_RESET}       {C_CYAN}{C_BOLD}│{C_RESET}
-{C_CYAN}{C_BOLD}  ╰───────────────────────────────────────────────────────────────────────╯{C_RESET}
+{C_WHITE}{C_BOLD}  ██████╗ {C_CYAN}███████╗ ██████╗ ██████╗  █████╗ {C_BLUE}██╗   ██╗██╗████████╗██╗   ██╗{C_RESET}
+{C_WHITE}{C_BOLD}  ██╔══██╗{C_CYAN}██╔════╝██╔════╝ ██╔══██╗██╔══██╗{C_BLUE}██║   ██║██║╚══██╔══╝╚██╗ ██╔╝{C_RESET}
+{C_WHITE}{C_BOLD}  ██████╔╝{C_CYAN}█████╗  ██║  ███╗██████╔╝███████║{C_BLUE}██║   ██║██║   ██║    ╚████╔╝ {C_RESET}
+{C_CYAN}{C_BOLD}  ██╔══██╗██╔══╝  ██║   ██║██╔══██╗██╔══██║{C_BLUE}╚██╗ ██╔╝██║   ██║     ╚██╔╝  {C_RESET}
+{C_BLUE}{C_BOLD}  ██║  ██║███████╗╚██████╔╝██║  ██║██║  ██║ ╚████╔╝ ██║   ██║      ██║   {C_RESET}
+{C_DIM}  ╚═╝  ╚═╝╚══════╝ ╚═════╝ ╚═╝  ╚═╝╚═╝  ╚═╝  ╚═══╝  ╚═╝   ╚═╝      ╚═╝   {C_RESET}
+{C_CYAN}{C_BOLD}  ╭──────────────────────────────────────────────────────────────────────╮{C_RESET}
+{C_CYAN}{C_BOLD}  │{C_RESET}  {C_WHITE}{C_BOLD}Regravity {VERSION}{C_RESET} {C_DIM}•{C_RESET} {C_CYAN}Native Multi-Account & Auto-Swap for Antigravity{C_RESET} {C_CYAN}{C_BOLD}│{C_RESET}
+{C_CYAN}{C_BOLD}  │{C_RESET}  {C_MAGENTA}{C_BOLD}{GITHUB_TAG}{C_RESET} {C_DIM}• github.com/warhammered/regravity • Zero-Proxy OAuth{C_RESET}  {C_CYAN}{C_BOLD}│{C_RESET}
+{C_CYAN}{C_BOLD}  ╰──────────────────────────────────────────────────────────────────────╯{C_RESET}
 """)
 
 def log_step(msg: str):
@@ -897,11 +896,11 @@ def do_install(asar_path: Path | None, source_dir: Path, skip_asar: bool = False
     print(f"\n{C_BOLD}Installing Regravity {VERSION}...{C_RESET}\n")
 
     # 1. Deploy Plugin Bundle
-    log_step("Deploying ParaGravity plugin bundle...")
+    log_step("Deploying Regravity plugin bundle...")
     deploy_plugin_files(source_dir)
 
     # 2. Install CLI Launchers
-    log_step("Configuring global CLI shortcuts (paragravity, pgrav)...")
+    log_step("Configuring global CLI shortcuts (regravity, rgrav)...")
     install_cli_launchers(source_dir)
 
     if skip_asar:

@@ -1,4 +1,4 @@
-﻿# Regravity Universal PowerShell Installer
+# Regravity Universal PowerShell Installer
 # Local execution:  powershell -ExecutionPolicy Bypass -File .\install.ps1
 # Remote execution: irm https://raw.githubusercontent.com/warhammered/regravity/main/install.ps1 | iex
 
@@ -38,10 +38,10 @@ if (-not $isRemote) {
 
 # --- Remote 1-Liner Installation Flow ---
 Write-Host ""
-Write-Host "  ╭──────────────────────────────────────────────────────────────╮" -ForegroundColor Cyan
-Write-Host "  │  REGRAVITY  •  Native Multi-Account & Auto-Swap Manager      │" -ForegroundColor Cyan
-Write-Host "  │  @warhammered  •  github.com/warhammered/regravity           │" -ForegroundColor Magenta
-Write-Host "  ╰──────────────────────────────────────────────────────────────╯" -ForegroundColor Cyan
+Write-Host "  +--------------------------------------------------------------+" -ForegroundColor Cyan
+Write-Host "  |  REGRAVITY  -  Native Multi-Account & Auto-Swap Manager      |" -ForegroundColor Cyan
+Write-Host "  |  @warhammered  -  github.com/warhammered/regravity           |" -ForegroundColor Magenta
+Write-Host "  +--------------------------------------------------------------+" -ForegroundColor Cyan
 Write-Host ""
 
 $tempId = [System.Guid]::NewGuid().ToString().Substring(0, 8)

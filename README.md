@@ -37,7 +37,8 @@ Regravity eliminates this friction by integrating directly into Antigravity's na
 | **Multi-Account Switching** | ❌ Manual logout / login | ⚠️ Local MITM Proxy (High Ban Risk) | ✅ **Instant Hot-Swap (<300ms)** |
 | **Side-by-Side Windows** | ❌ Single instance only | ❌ Corrupts shared database lock | ✅ **Isolated Multi-Window Sandboxes** |
 | **OAuth Authentication** | ⚠️ Re-login redirects | ⚠️ Token scraping & replay | ✅ **Direct Official Google OAuth** |
-| **5-Hour & Weekly Limits** | ⚠️ Hidden in system prompts | ❌ Not available | ✅ **Dual Real-Time Limit Progress Bars** |
+| **5-Hour & Weekly Limits** | ⚠️ Hidden in system prompts | ❌ Not available | ✅ **Accurate Gemini & 3P Limit Bars** |
+| **Quota Exhaustion** | ❌ Manual re-login | ⚠️ Proxy ban risk | ✅ **Auto-Switch at ≤5% (Partial-Quota Aware)** |
 | **Project & Chat Sync** | ❌ Lost on new profiles | ❌ Disk-cloning bloat | ✅ **Zero-Bloat Directory Junctions** |
 | **Theme & Customizations** | ⚠️ Reset on new sandbox | ❌ Broken styling | ✅ **100% Retained Theme & Customization** |
 | **Network Architecture** | Direct to Google | ❌ Decrypted MITM Local Proxy | ✅ **100% Direct to Google (Zero Proxy)** |
@@ -70,10 +71,10 @@ Switch between personal, work, and client accounts in your existing IDE window w
 ### 2. Isolated Multi-Window Parallel Profiles
 Need multiple accounts running simultaneously? Click **Launch Window** on any account card to open an independent Antigravity window. Each instance runs in its own process sandbox with isolated `userData` and `USERPROFILE` environments, eliminating SQLite database locks while keeping your active window untouched. Parallel profile instances automatically inherit your theme settings (`customThemeSeedsDark`), plugins, and conversations via NTFS junctions (`mklink /J`) with zero disk bloat.
 
-### 3. Dual Rolling Limits & Detailed View
-Monitor quota consumption before you hit a wall:
-- **5-Hour Rolling Request Limit**: Visual percentage bar and exact reset countdown (e.g. `100% (3h 48m)`).
-- **Weekly Rolling Quota**: Long-term quota health bar (e.g. `98% (5d 14h)`).
+### 3. Dual Rolling Limits, Auto-Switch (≤5%) & Detailed View
+Monitor quota consumption before you hit a wall—and never get interrupted when a 5-hour window runs low:
+- **5-Hour & Weekly Rolling Limits**: Separately tracks Gemini (`gemini-5h`, `gemini-weekly`) and Claude/GPT (`3p-5h`, `3p-weekly`) quota buckets with exact reset countdowns.
+- **Automatic Quota Failover (`Auto-Switch ≤5%`)**: Polls live quotas in the background and automatically hot-swaps to another ready account (`>5%` 5-hour quota, even if it doesn't have a full `100%` limit) whenever the active account hits `5%` or below—ranked by effective remaining quota `min(5h, weekly)`. Includes a one-click `Auto-Switch ≤5%: ON/OFF` toggle in the header.
 - **Session Health**: Access token expiry countdown (`48m remaining`), refresh token status, and Google Cloud scopes.
 
 ### 4. Smart Account Detection
@@ -82,8 +83,10 @@ Regravity automatically scans Windows Credential Manager, Antigravity account hi
 ### 5. Headless MCP Isolation
 Eliminates unwanted browser tabs popping up during launch by automatically marking remote/interactive MCP servers (such as AWS, Canva, and OpenDesign) as safe in spawned profile sandboxes.
 
-### 6. Update Resilience Shield (Zero Disappearance)
-Google Antigravity frequently updates in the background, overwriting `app.asar` and wiping third-party modifications. Regravity includes an ultra-lightweight background **Guardian Watcher** (`guardian.py`, <18MB RAM, 0.0% CPU) registered via Windows user Startup and HKCU Run keys. The moment Google Antigravity auto-updates, Guardian detects the change within seconds, synchronizes the factory backup with the new build, and silently re-applies Regravity in-place. Your Account Manager sidebar button, parallel window support, and accounts permanently survive all Google updates without requiring manual re-installation.
+### 6. App-Scoped Update Resilience Shield (Zero Boot Persistence)
+Google Antigravity periodically updates in the background, overwriting `app.asar` and wiping third-party modifications. Regravity includes a lightweight, non-invasive **Guardian Watcher** (`guardian.py`) paired with a `SessionStart` hook (`hooks.json`):
+- **Runs Only With Antigravity**: No OS startup/boot persistence (`HKCU Run` or `Startup` entries). Guardian runs **only** while `Antigravity` is open and exits cleanly once Antigravity closes (with a 20s grace period across update restarts).
+- **Automatic Self-Healing**: Whenever Google Antigravity updates `app.asar`, Guardian detects the unpatched build, refreshes `app.asar.bak` from the new official build, and re-applies Regravity in-place (retrying automatically if the updater holds a temporary file lock).
 
 ---
 
@@ -251,7 +254,9 @@ rgrav guardian stop
 │   └── sarah_lead_at_workspace_com.json
 ├── config/plugins/paragravity/           # Regravity plugin root
 │   ├── session_swap.py                   # Core stateless Python runtime
-│   ├── client.js                         # In-DOM responsive UI script
+│   ├── client.js                         # In-DOM UI + Auto-Switch (≤5%)
+│   ├── guardian.py                       # App-scoped update resilience watcher
+│   ├── hooks.json                        # SessionStart auto-heal hook
 │   ├── install.py                        # Plug-and-play universal installer
 │   ├── plugin.json                       # Antigravity plugin manifest
 │   ├── rules/AGENTS.md                   # Autonomous agent intent router rules
@@ -305,3 +310,7 @@ Contributions, bug reports, and suggestions are welcome!
 ## 📄 License
 
 Distributed under the MIT License. See [LICENSE](LICENSE) for details.
+
+<p align="center">
+  Built by <a href="https://github.com/warhammered">@warhammered</a>
+</p>
