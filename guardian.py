@@ -92,6 +92,10 @@ def is_asar_patched(asar_path: Path) -> bool:
                 and b"paragravity:listAccounts" in content
                 and b"installAccountSwitcherNavButton" in content
                 and b".reload_antigravity_window" in content
+                and b"paragravity:hasActiveAgents" in content
+                and b"CASCADE_RUN_STATUS_RUNNING" in content
+                and b"__paragravityActiveAgentCount" in content
+                and b"JetboxWriteState" in content
             )
     except Exception:
         return False

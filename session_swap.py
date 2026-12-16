@@ -66,11 +66,11 @@ class CREDENTIAL(ctypes.Structure):
         ('UserName', wintypes.LPWSTR),
     ]
 
-def store_credential(target_name, username, secret_str):
+def store_credential(target_name, username, secret_str, encoding='utf-8'):
     if sys.platform != 'win32':
         return False
     try:
-        blob = secret_str.encode('utf-16le')
+        blob = secret_str.encode(encoding)
         cred = CREDENTIAL()
         cred.Flags = 0
         cred.Type = CRED_TYPE_GENERIC
@@ -88,6 +88,26 @@ def store_credential(target_name, username, secret_str):
         return bool(res)
     except Exception:
         return False
+
+def build_cli_credential(email, access_token, refresh_tok, expiry_secs, unified=False):
+    expiry_iso = datetime.fromtimestamp(expiry_secs, tz=timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+    tok = {
+        "access_token": access_token,
+        "token_type": "Bearer",
+        "refresh_token": refresh_tok,
+        "expiry": expiry_iso,
+    }
+    if not unified:
+        tok["expires_in"] = max(0, int(expiry_secs - time.time()))
+    payload = {
+        "token": tok,
+        "auth_method": "consumer",
+        "id_token_email": email,
+        "writer_id": "jetski",
+    }
+    if unified:
+        payload["unified"] = True
+    return json.dumps(payload, separators=(",", ":"))
 
 def is_pid_running(pid):
     if not pid or pid <= 0:
@@ -468,7 +488,7 @@ def refresh_token(acc, acc_file=None):
             if acc_file:
                 Path(acc_file).write_text(json.dumps(acc, indent=2), encoding='utf-8')
 
-            # Keep JETSKI_TOKEN in sync if this is the active account
+            # Keep JETSKI_TOKEN in sync if this is the active account (avoid rewriting Credential Manager during passive polling)
             email = (acc.get('email') or '').lower().strip()
             if email and email == get_active_account().lower() and JETSKI_TOKEN.is_file():
                 try:
@@ -1029,7 +1049,7 @@ def inspect_account(identifier):
         "error": acc.get('error', '')
     }
 
-def hot_swap(identifier):
+def hot_swap(identifier, update_app_storage=True):
     acc, acc_file = find_account_data(identifier)
     if not acc:
         return {"success": False, "error": f"Account '{identifier}' not found in ~/.gemini/accounts/"}
@@ -1048,9 +1068,12 @@ def hot_swap(identifier):
     email = acc.get('email')
     name = acc.get('name') or email
 
-    # 1. Update Windows Credential Manager
+    # 1. Update Windows Credential Manager (UTF-8 JSON matching language_server.exe keyring format)
     store_credential(f"antigravity/oauth/{email}", email, access_token)
-    store_credential("gemini:antigravity", email, access_token)
+    store_credential("gemini:antigravity", email,
+                     build_cli_credential(email, access_token, refresh_tok, expiry_secs, unified=False))
+    store_credential("gemini:antigravity-unified", "antigravity-unified",
+                     build_cli_credential(email, access_token, refresh_tok, expiry_secs, unified=True))
 
     # 2. Update state.vscdb
     user_status_b64 = build_user_status(email)
@@ -1086,7 +1109,6 @@ def hot_swap(identifier):
             cur.execute("INSERT OR REPLACE INTO ItemTable (key, value) VALUES (?, ?)", ("jetski.onboarding.welcomeModalSeen", "true"))
             cur.execute("INSERT OR REPLACE INTO ItemTable (key, value) VALUES (?, ?)", ("agy.onboarding.termsAccepted", "true"))
             cur.execute("INSERT OR REPLACE INTO ItemTable (key, value) VALUES (?, ?)", ("jetski.onboarding.termsAccepted", "true"))
-            cur.execute("DELETE FROM ItemTable WHERE key = 'jetskiStateSync.agentManagerInitState'")
             conn.commit()
             conn.close()
         except Exception as e:
@@ -1137,13 +1159,16 @@ def hot_swap(identifier):
     except Exception as e:
         print(f"Warning writing jetski-standalone-oauth-token: {e}", file=sys.stderr)
 
-    # 6. Update app_storage.json
-    if APP_STORAGE_JSON.is_file():
+    # 6. Update app_storage.json only when running standalone CLI (Electron updates via StorageManager)
+    if update_app_storage and APP_STORAGE_JSON.is_file():
         try:
             st = json.loads(APP_STORAGE_JSON.read_text(encoding='utf-8'))
-            st["agy.onboarding.lastLoginUsername"] = email
-            st["ide-install-wizard-shown"] = "true"
-            APP_STORAGE_JSON.write_text(json.dumps(st, indent=2), encoding='utf-8')
+            if st.get("agy.onboarding.lastLoginUsername") != email or st.get("ide-install-wizard-shown") != "true":
+                st["agy.onboarding.lastLoginUsername"] = email
+                st["ide-install-wizard-shown"] = "true"
+                tmp_app = APP_STORAGE_JSON.with_name(f"app_storage.json.{os.getpid()}.tmp")
+                tmp_app.write_text(json.dumps(st, indent=2), encoding='utf-8')
+                os.replace(tmp_app, APP_STORAGE_JSON)
         except Exception:
             pass
 
@@ -1803,8 +1828,10 @@ if __name__ == '__main__':
         elif arg == '--launch' and len(sys.argv) > 2:
             print(json.dumps(launch_profile(sys.argv[2]), indent=2))
         elif arg == '--swap' and len(sys.argv) > 2:
-            print(json.dumps(hot_swap(sys.argv[2]), indent=2))
+            update_app_storage = '--no-app-storage' not in sys.argv
+            print(json.dumps(hot_swap(sys.argv[2], update_app_storage=update_app_storage), indent=2))
         else:
-            print(json.dumps(hot_swap(arg), indent=2))
+            update_app_storage = '--no-app-storage' not in sys.argv
+            print(json.dumps(hot_swap(arg, update_app_storage=update_app_storage), indent=2))
     else:
         print(json.dumps(list_accounts_status(), indent=2))

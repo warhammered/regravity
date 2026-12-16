@@ -84,7 +84,11 @@ def is_asar_patched(asar_file: Path | None) -> bool:
             has_api = b"paragravityNative" in content
             has_runner = b"installAccountSwitcherNavButton" in content
             has_fix = b".reload_antigravity_window" in content
-            return has_ipc and has_api and has_runner and has_fix
+            has_active_guard = b"paragravity:hasActiveAgents" in content
+            has_running_status = b"CASCADE_RUN_STATUS_RUNNING" in content
+            has_tray_hook = b"__paragravityActiveAgentCount" in content
+            has_jetbox_restore = b"JetboxWriteState" in content
+            return has_ipc and has_api and has_runner and has_fix and has_active_guard and has_running_status and has_tray_hook and has_jetbox_restore
     except Exception:
         return False
 
@@ -305,8 +309,17 @@ def strip_paragravity_ipc_handlers(code: str) -> str:
             break
         code = code[:line_start] + code[end:]
 
-    # Drop a leftover bridge marker comment and variables from any older release.
+    # Drop a leftover bridge block or variables from any older release.
+    start_marker = "    // --- ParaGravity Native IPC Bridge Start ---"
+    end_marker = "// --- ParaGravity Native IPC Bridge End ---"
+    if start_marker in code and end_marker in code:
+        s_idx = code.find(start_marker)
+        e_idx = code.find(end_marker, s_idx)
+        if e_idx != -1:
+            e_end = code.find("\n", e_idx)
+            code = code[:s_idx] + code[(e_end + 1 if e_end != -1 else e_idx + len(end_marker)):]
     code = code.replace("    // --- ParaGravity Native IPC Bridge ---\n", "")
+    code = code.replace("global.__paragravityActiveAgentCount = Number(count) || 0; ", "")
     code = code.replace("    let activeAuthChild = null;\n", "")
     code = code.replace("let activeAuthChild = null;\n", "")
     code = code.replace("    var activeAuthChild = null;\n", "")
@@ -337,21 +350,110 @@ def patch_ipc_handlers(ipc_path: Path) -> bool:
         return False
 
     code = ipc_path.read_text(encoding="utf-8")
-    if "paragravity:syncConversations" in code and ".reload_antigravity_window" in code and "paragravity:listAccounts" in code:
+    if (
+        "paragravity:syncConversations" in code
+        and ".reload_antigravity_window" in code
+        and "paragravity:listAccounts" in code
+        and "paragravity:hasActiveAgents" in code
+        and "CASCADE_RUN_STATUS_RUNNING" in code
+        and "__paragravityActiveAgentCount" in code
+        and "JetboxWriteState" in code
+        and "--no-app-storage" in code
+    ):
         log_step("dist/ipcHandlers.js is already patched with latest paragravity handlers.")
         return True
 
     # Strip any earlier injection regardless of whether it used the marker
     # comment or had cancelAddAccount, so we never register duplicate handlers.
-    if "paragravity:" in code or "global.__paragravitySyncTimer" in code:
+    if "paragravity:" in code or "global.__paragravitySyncTimer" in code or "__paragravityActiveAgentCount" in code:
         before = code.count("ipcMain.handle('paragravity:")
         code = strip_paragravity_ipc_handlers(code)
         after = code.count("ipcMain.handle('paragravity:")
         log_step(f"Stripped {before - after} stale paragravity IPC handler(s).")
 
     ipc_block = """
-    // --- ParaGravity Native IPC Bridge ---
+    // --- ParaGravity Native IPC Bridge Start ---
     var activeAuthChild = null;
+    const __pgGetLsUrl = (lsMod, rpc) => {
+        const base = lsMod && typeof lsMod.getLsBaseUrl === 'function' ? lsMod.getLsBaseUrl() : '';
+        if (base) return `${base.replace(/\\/+$/, '')}/exa.language_server_pb.LanguageServerService/${rpc}`;
+        const port = lsMod && typeof lsMod.getLsPort === 'function' ? lsMod.getLsPort() : 0;
+        return port ? `http://127.0.0.1:${port}/exa.language_server_pb.LanguageServerService/${rpc}` : '';
+    };
+    const __pgLsRpc = (lsMod, rpc, bodyObj = {}, timeoutMs = 2500) => {
+        const http = require('http');
+        const https = require('https');
+        const csrf = lsMod && typeof lsMod.getLsCsrfToken === 'function' ? lsMod.getLsCsrfToken() : '';
+        const targetUrl = __pgGetLsUrl(lsMod, rpc);
+        if (!targetUrl || !csrf) return Promise.resolve({ ok: false, error: 'missing_ls_endpoint' });
+        let parsed;
+        try { parsed = new URL(targetUrl); } catch (e) { return Promise.resolve({ ok: false, error: e.message }); }
+        const isHttps = parsed.protocol === 'https:';
+        const lib = isHttps ? https : http;
+        const payload = JSON.stringify(bodyObj || {});
+        return new Promise((resolve) => {
+            let settled = false;
+            const done = (res) => { if (!settled) { settled = true; resolve(res); } };
+            try {
+                const req = lib.request({
+                    hostname: parsed.hostname,
+                    port: parsed.port || (isHttps ? 443 : 80),
+                    path: parsed.pathname + parsed.search,
+                    method: 'POST',
+                    agent: false,
+                    ...(isHttps ? { rejectUnauthorized: false } : {}),
+                    headers: {
+                        'content-type': 'application/json',
+                        'connect-protocol-version': '1',
+                        'x-codeium-csrf-token': csrf,
+                        'content-length': Buffer.byteLength(payload),
+                    },
+                }, (res) => {
+                    let raw = '';
+                    res.setEncoding('utf8');
+                    res.on('data', (c) => { raw += c; });
+                    res.on('end', () => {
+                        if (res.statusCode !== 200) return done({ ok: false, error: `http_${res.statusCode}` });
+                        try { done({ ok: true, data: raw ? JSON.parse(raw) : {} }); }
+                        catch (e) { done({ ok: false, error: e.message }); }
+                    });
+                    res.on('error', (e) => done({ ok: false, error: e.message }));
+                });
+                req.on('error', (e) => done({ ok: false, error: e.message }));
+                req.setTimeout(timeoutMs, () => {
+                    try { req.destroy(); } catch (e) {}
+                    done({ ok: false, error: 'timeout' });
+                });
+                req.end(payload);
+            } catch (e) {
+                done({ ok: false, error: e.message });
+            }
+        });
+    };
+    const __pgGetActiveAgentStatus = async (lsMod) => {
+        const trayCount = Math.max(0, Number(global.__paragravityActiveAgentCount) || 0);
+        const port = lsMod && typeof lsMod.getLsPort === 'function' ? lsMod.getLsPort() : 0;
+        const csrf = lsMod && typeof lsMod.getLsCsrfToken === 'function' ? lsMod.getLsCsrfToken() : '';
+        if (!port || !csrf) {
+            return { busy: trayCount > 0, busyCount: trayCount, trayCount, lsBusyCount: 0, rpcError: false };
+        }
+        const rpcRes = await __pgLsRpc(lsMod, 'GetAllCascadeTrajectories', {}, 2500);
+        if (!rpcRes || !rpcRes.ok) {
+            return { busy: true, busyCount: Math.max(1, trayCount), trayCount, lsBusyCount: 0, rpcError: true, error: rpcRes?.error || 'rpc_failed' };
+        }
+        const summaries = Object.values((rpcRes.data && rpcRes.data.trajectorySummaries) || {});
+        const isIdleStatus = (st) => st === undefined || st === null || st === '' || st === 'CASCADE_RUN_STATUS_IDLE' || st === 'CASCADE_RUN_STATUS_UNSPECIFIED' || st === 0 || st === 1;
+        // Treat CASCADE_RUN_STATUS_RUNNING, CASCADE_RUN_STATUS_BUSY, CASCADE_RUN_STATUS_CANCELING and subagent flags as active
+        const lsBusyCount = summaries.filter((s) => {
+            if (!s) return false;
+            if (!isIdleStatus(s.status)) return true;
+            if (s.notFullyIdle || s.hasActiveChildren || s.hasRunningSubagents) return true;
+            if ((Number(s.backgroundTaskCount) || 0) > 0) return true;
+            return false;
+        }).length;
+        const busyCount = Math.max(lsBusyCount, trayCount);
+        return { busy: busyCount > 0, busyCount, lsBusyCount, trayCount, rpcError: false };
+    };
     electron_1.ipcMain.handle('paragravity:listAccounts', async (_event, force) => {
         const cp = require('child_process');
         const path = require('path');
@@ -479,17 +581,182 @@ def patch_ipc_handlers(ipc_path: Path) -> bool:
             });
         }, 1500);
     }
-    electron_1.ipcMain.handle('paragravity:switchAccount', async (_event, email) => {
+    electron_1.ipcMain.handle('paragravity:hasActiveAgents', async () => {
+        try {
+            const lsMod = require('./languageServer');
+            return await __pgGetActiveAgentStatus(lsMod);
+        } catch (e) {
+            const trayCount = Math.max(0, Number(global.__paragravityActiveAgentCount) || 0);
+            return { busy: true, busyCount: Math.max(1, trayCount), trayCount, lsBusyCount: 0, rpcError: true, error: e.message };
+        }
+    });
+    electron_1.ipcMain.handle('paragravity:switchAccount', async (_event, email, opts) => {
         const cp = require('child_process');
         const path = require('path');
         const os = require('os');
+        const fs = require('fs');
         const script = path.join(os.homedir(), '.gemini', 'config', 'plugins', 'paragravity', 'session_swap.py');
+        const cfgPath = path.join(os.homedir(), '.gemini', 'config', 'config.json');
+
+        let lsMod = null;
+        try { lsMod = require('./languageServer'); } catch (e) {}
+        if (opts && opts.auto) {
+            try {
+                const activeState = await __pgGetActiveAgentStatus(lsMod);
+                if (activeState && activeState.busy) {
+                    return {
+                        success: false,
+                        deferred: true,
+                        reason: 'active_agents',
+                        busyCount: activeState.busyCount,
+                        rpcError: Boolean(activeState.rpcError),
+                    };
+                }
+            } catch (e) {
+                return { success: false, deferred: true, reason: 'active_agents_check_failed', error: e.message };
+            }
+        }
+        const lsCall = async (rpc, bodyObj = {}) => {
+            const r = await __pgLsRpc(lsMod, rpc, bodyObj, 2500);
+            return r && r.ok ? r.data : null;
+        };
+
+        // Preserve userConfig (userSettings, customThemeSeedsDark, themeMode, permissions, voice, plugins) and app_storage appearance keys
+        let savedUserSettings = null;
+        let savedPlugins = null;
+        if (fs.existsSync(cfgPath)) {
+            try {
+                const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf-8'));
+                if (cfg && cfg.userSettings) savedUserSettings = JSON.parse(JSON.stringify(cfg.userSettings));
+                if (cfg && cfg.plugins) savedPlugins = JSON.parse(JSON.stringify(cfg.plugins));
+            } catch (e) {}
+        }
+        const shouldKeepStorageKey = (k) => (
+            k === 'hubSurfaceBackgroundColor' ||
+            k === 'zoomLevel' ||
+            k === 'sidebarWidth' ||
+            k === 'auxPaneWidth' ||
+            k === 'onboardingPersonaId' ||
+            k === 'onboardingDismissedSuggestionIds' ||
+            k === 'revertModalConversationOnly' ||
+            k === 'projectsGroupBy' ||
+            k === 'enable-custom-window-controls' ||
+            k === 'browserSubagentWebviewUx' ||
+            k === 'autoCheckForUpdates' ||
+            k.startsWith('theme-preset-') ||
+            k.startsWith('jetski.') ||
+            k.startsWith('enable-agy-hub-') ||
+            k.startsWith('enable-wcv-')
+        );
+        let savedStorageItems = {};
+        if (storageManager && typeof storageManager.getItems === 'function') {
+            try {
+                const curItems = await storageManager.getItems();
+                if (curItems && typeof curItems === 'object') {
+                    for (const [k, v] of Object.entries(curItems)) {
+                        if (shouldKeepStorageKey(k)) savedStorageItems[k] = v;
+                    }
+                }
+            } catch (e) {}
+        }
+
+        const applyPreservedState = async (activeEmail) => {
+            if (storageManager && typeof storageManager.updateItems === 'function') {
+                try {
+                    await storageManager.updateItems({
+                        ...savedStorageItems,
+                        'agy.onboarding.lastLoginUsername': activeEmail,
+                        'ide-install-wizard-shown': 'true',
+                    });
+                } catch (e) {}
+            }
+            if (savedUserSettings) {
+                const wr = await lsCall('JetboxWriteState', { userConfig: { userSettings: savedUserSettings } });
+                if (!wr) {
+                    const themeSubset = {};
+                    for (const tk of ['themeMode', 'customThemeSeedsDark', 'customThemeSeedsLight', 'pluginThemeDark', 'pluginThemeLight', 'permissionPreset', 'autoExecutionPolicy', 'artifactReviewMode', 'conversationWidth', 'voiceName']) {
+                        if (savedUserSettings[tk] !== undefined) themeSubset[tk] = savedUserSettings[tk];
+                    }
+                    if (Object.keys(themeSubset).length > 0) {
+                        await lsCall('JetboxWriteState', { userConfig: { userSettings: themeSubset } });
+                    }
+                }
+            }
+            if (savedPlugins) {
+                const pluginStates = {};
+                for (const [pid, pval] of Object.entries(savedPlugins)) {
+                    if (pval && typeof pval.enabled === 'boolean') {
+                        pluginStates[pid] = { enabled: pval.enabled };
+                    }
+                }
+                if (Object.keys(pluginStates).length > 0) {
+                    await lsCall('JetboxWriteState', { userConfig: { plugins: pluginStates } });
+                }
+            }
+        };
+
         return new Promise((resolve) => {
-            cp.execFile('python', [script, '--swap', email], { windowsHide: true }, (err, stdout) => {
+            cp.execFile('python', [script, '--swap', email, '--no-app-storage'], { windowsHide: true }, async (err, stdout) => {
                 if (err) return resolve({ success: false, error: err.message });
                 try {
                     const res = JSON.parse(stdout);
                     cp.execFile('python', [script, '--sync-conversations'], { windowsHide: true }, () => {});
+                    if (res && res.success) {
+                        const targetEmail = String(res.email || email).toLowerCase();
+                        const resolvedEmail = res.email || email;
+                        if (storageManager && typeof storageManager.updateItems === 'function') {
+                            try {
+                                await storageManager.updateItems({
+                                    ...savedStorageItems,
+                                    'agy.onboarding.lastLoginUsername': resolvedEmail,
+                                    'ide-install-wizard-shown': 'true',
+                                });
+                            } catch (e) {}
+                        }
+                        if (savedUserSettings || savedPlugins || Object.keys(savedStorageItems).length > 0) {
+                            if (global.__paragravitySettingsTimer) {
+                                clearInterval(global.__paragravitySettingsTimer);
+                                global.__paragravitySettingsTimer = null;
+                            }
+                            if (global.__paragravitySettingsSettleTimer) {
+                                clearTimeout(global.__paragravitySettingsSettleTimer);
+                                global.__paragravitySettingsSettleTimer = null;
+                            }
+                            let attempts = 0;
+                            let matchedOnce = false;
+                            let postMatchTicks = 0;
+                            global.__paragravitySettingsTimer = setInterval(async () => {
+                                attempts += 1;
+                                if (attempts > 40) {
+                                    clearInterval(global.__paragravitySettingsTimer);
+                                    global.__paragravitySettingsTimer = null;
+                                    return;
+                                }
+                                try {
+                                    const st = await lsCall('GetUserStatus', {});
+                                    const curEmail = String(st?.userStatus?.email || '').toLowerCase();
+                                    if (curEmail && curEmail === targetEmail) {
+                                        if (!matchedOnce) {
+                                            matchedOnce = true;
+                                            await applyPreservedState(resolvedEmail);
+                                        }
+                                        postMatchTicks += 1;
+                                        const mf = await lsCall('GetMendelFlags', {});
+                                        const mendelReady = Array.isArray(mf?.experimentConfig?.experiments) && mf.experimentConfig.experiments.length > 0;
+                                        if (mendelReady || postMatchTicks >= 8) {
+                                            await applyPreservedState(resolvedEmail);
+                                            clearInterval(global.__paragravitySettingsTimer);
+                                            global.__paragravitySettingsTimer = null;
+                                            global.__paragravitySettingsSettleTimer = setTimeout(() => {
+                                                global.__paragravitySettingsSettleTimer = null;
+                                                void applyPreservedState(resolvedEmail);
+                                            }, 2000);
+                                        }
+                                    }
+                                } catch (e) {}
+                            }, 500);
+                        }
+                    }
                     resolve(res);
                 } catch (e) { resolve({ success: false, error: e.message }); }
             });
@@ -610,7 +877,16 @@ def patch_ipc_handlers(ipc_path: Path) -> bool:
             });
         });
     });
+    // --- ParaGravity Native IPC Bridge End ---
 """
+
+    tray_hook_target = "(0, tray_1.updateTrayAgentCount)(count);"
+    if tray_hook_target in code and "__paragravityActiveAgentCount" not in code:
+        code = code.replace(
+            tray_hook_target,
+            "global.__paragravityActiveAgentCount = Number(count) || 0; " + tray_hook_target,
+            1,
+        )
 
     pos = code.find("function registerIpcHandlers(")
     if pos != -1:
@@ -636,7 +912,8 @@ def patch_preload_js(preload_path: Path, client_code: str) -> bool:
     api_block = """
 const paragravityNativeAPI = {
     listAccounts: (force) => electron_1.ipcRenderer.invoke('paragravity:listAccounts', Boolean(force)),
-    switchAccount: (email) => electron_1.ipcRenderer.invoke('paragravity:switchAccount', email),
+    switchAccount: (email, opts) => electron_1.ipcRenderer.invoke('paragravity:switchAccount', email, opts),
+    hasActiveAgents: () => electron_1.ipcRenderer.invoke('paragravity:hasActiveAgents'),
     launchAccount: (email) => electron_1.ipcRenderer.invoke('paragravity:launchAccount', email),
     addAccount: (loginHint) => electron_1.ipcRenderer.invoke('paragravity:addAccount', loginHint),
     cancelAddAccount: () => electron_1.ipcRenderer.invoke('paragravity:cancelAddAccount'),
@@ -690,7 +967,7 @@ try {{
 """
 
     # 1. Ensure API bridge is present
-    if "onToggleUI" not in code and "const paragravityNativeAPI =" in code:
+    if ("hasActiveAgents" not in code or "onToggleUI" not in code or "(email, opts)" not in code) and "const paragravityNativeAPI =" in code:
         start_idx = code.find("const paragravityNativeAPI =")
         end_marker = "window.paragravityNative = paragravityNativeAPI;"
         end_idx = code.find(end_marker)
@@ -1071,9 +1348,9 @@ def do_install(asar_path: Path | None, source_dir: Path, skip_asar: bool = False
         log_warn(f"Could not initialize Guardian watchdog: {e}")
 
     print(f"""
-{C_GREEN}{C_BOLD}  ╭───────────────────────────────────────────────────────────────────────╮
-  │  ✓  Regravity {VERSION} installed & configured successfully!          │
-  ╰───────────────────────────────────────────────────────────────────────╯{C_RESET}""")
+{C_GREEN}{C_BOLD}  ╭──────────────────────────────────────────────────────────────────────╮
+  │  ✓  Regravity {VERSION} installed & configured successfully!            │
+  ╰──────────────────────────────────────────────────────────────────────╯{C_RESET}""")
     if is_antigravity_running():
         print(f"  {C_YELLOW}• Active Window{C_RESET}   : Press {C_CYAN}Ctrl+R{C_RESET} (or Reload Window) in Antigravity to refresh.")
     else:

@@ -10,10 +10,46 @@
   let isAuthenticating = false;
   let activeModal = null; // null | { type: 'inspect', data: ... } | { type: 'detect', data: ... }
   let lastNoFallbackWarnFor = '';
+  let lastBusyDeferFor = '';
+  let pendingAutoSwitchTimer = null;
 
   const AUTO_SWITCH_KEY = 'pg_auto_switch_5pct';
   const AUTO_SWITCH_LOCK_KEY = 'pg_last_auto_switch_at';
   const AUTO_SWITCH_THRESHOLD = 5;
+
+  async function getActiveAgentsState() {
+    if (window.paragravityNative && window.paragravityNative.hasActiveAgents) {
+      try {
+        const res = await window.paragravityNative.hasActiveAgents();
+        if (res && res.busy) {
+          return {
+            busy: true,
+            rpcError: Boolean(res.rpcError),
+            trayCount: Number(res.trayCount) || 0,
+            busyCount: Number(res.busyCount) || 1,
+          };
+        }
+        if (res && !res.rpcError) {
+          const stopBtn = document.querySelector('[data-testid="cancel-button"], [aria-label*="Stop generating"], [aria-label*="Cancel turn"], [aria-label*="Stop agent"], [data-testid*="stop-button"]');
+          if (stopBtn) return { busy: true, rpcError: false, trayCount: 0, busyCount: 1 };
+          return { busy: false, rpcError: false, trayCount: 0, busyCount: 0 };
+        }
+        return { busy: true, rpcError: true, trayCount: Number(res?.trayCount) || 0, busyCount: 1 };
+      } catch (e) {
+        return { busy: true, rpcError: true, trayCount: 0, busyCount: 1 };
+      }
+    }
+    try {
+      const stopBtn = document.querySelector('[data-testid="cancel-button"], [aria-label*="Stop generating"], [aria-label*="Cancel turn"], [aria-label*="Stop agent"], [data-testid*="stop-button"]');
+      if (stopBtn) return { busy: true, rpcError: false, trayCount: 0, busyCount: 1 };
+    } catch (e) {}
+    return { busy: false, rpcError: false, trayCount: 0, busyCount: 0 };
+  }
+
+  async function hasRunningAgents() {
+    const st = await getActiveAgentsState();
+    return Boolean(st && st.busy);
+  }
 
   function isAutoSwitchEnabled() {
     try {
@@ -89,6 +125,29 @@
     }
 
     const targetFivePct = target.limits?.five_hour?.percentage ?? 100;
+
+    const deferAutoSwitch = () => {
+      if (lastBusyDeferFor !== activeAcc.email) {
+        lastBusyDeferFor = activeAcc.email;
+        showToast(`5-hour quota at ${activeFivePct}% — waiting for active agent(s) to finish before switching to ${target.email}`);
+      }
+      if (!pendingAutoSwitchTimer) {
+        pendingAutoSwitchTimer = setTimeout(() => {
+          pendingAutoSwitchTimer = null;
+          if (!isSwitching && !isAuthenticating && !activeModal) {
+            const page = isPageOpen() ? document.getElementById('agy-account-switcher-page') : null;
+            loadAccounts(page, false, true);
+          }
+        }, 5000);
+      }
+    };
+
+    // Never auto-switch while an agent execution is running (switching auth cancels active cascades)
+    if (await hasRunningAgents()) {
+      deferAutoSwitch();
+      return;
+    }
+
     try {
       localStorage.setItem(AUTO_SWITCH_LOCK_KEY, String(Date.now()));
     } catch (e) {}
@@ -97,18 +156,29 @@
     const page = document.getElementById('agy-account-switcher-page');
     if (page && isPageOpen()) renderAccountsUI(page);
 
-    showToast(`5-hour quota at ${activeFivePct}% — auto-switching to ${target.email} (${targetFivePct}%)...`);
     try {
-      const swapRes = await window.paragravityNative.switchAccount(target.email);
+      const swapRes = await window.paragravityNative.switchAccount(target.email, { auto: true });
+      if (swapRes && swapRes.deferred) {
+        try { localStorage.removeItem(AUTO_SWITCH_LOCK_KEY); } catch (e) {}
+        isSwitching = false;
+        if (page && isPageOpen()) renderAccountsUI(page);
+        deferAutoSwitch();
+        return;
+      }
       if (swapRes && swapRes.success) {
-        setTimeout(() => window.location.reload(), 500);
+        lastBusyDeferFor = '';
+        showToast(`5-hour quota at ${activeFivePct}% — auto-switched to ${target.email} (${targetFivePct}%)`);
+        loadAccounts(page, false, true);
+        setTimeout(() => window.location.reload(), 2500);
       } else {
+        try { localStorage.removeItem(AUTO_SWITCH_LOCK_KEY); } catch (e) {}
         console.error('[Regravity] Auto-switch failed:', swapRes?.error || 'Unknown error');
         showToast('Auto-switch failed: ' + (swapRes?.error || 'Unknown error'));
         isSwitching = false;
         if (page && isPageOpen()) renderAccountsUI(page);
       }
     } catch (err) {
+      try { localStorage.removeItem(AUTO_SWITCH_LOCK_KEY); } catch (e) {}
       console.error('[Regravity] Auto-switch error:', err);
       isSwitching = false;
       if (page && isPageOpen()) renderAccountsUI(page);
@@ -777,6 +847,12 @@
 
   window.__pgSwitch = async (email) => {
     if (isSwitching) return;
+    const activeState = await getActiveAgentsState();
+    if (activeState.busy && (!activeState.rpcError || activeState.trayCount > 0)) {
+      if (!confirm('An agent turn is currently running and switching accounts will interrupt it. Switch anyway?')) {
+        return;
+      }
+    }
     isSwitching = true;
     const page = document.getElementById('agy-account-switcher-page');
     if (page) renderAccountsUI(page);
@@ -785,7 +861,9 @@
     try {
       const res = await window.paragravityNative.switchAccount(email);
       if (res && res.success) {
-        setTimeout(() => window.location.reload(), 300);
+        showToast('Switched active session to ' + email + ' — syncing settings...');
+        loadAccounts(page, false, true);
+        setTimeout(() => window.location.reload(), 2500);
       } else {
         alert('Switch failed: ' + (res?.error || 'Unknown error'));
         isSwitching = false;
